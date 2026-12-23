@@ -1,0 +1,19 @@
+name: ci
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - name: Hub, CLI, MCP and page tests
+        run: python3 tests/test_yes_af.py
+      - name: Build the popup
+        run: ./build.sh
+      - name: Popup rules (opens no window)
+        run: build/Yes-af.app/Contents/MacOS/YesAf --selftest

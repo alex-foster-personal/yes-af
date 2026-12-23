@@ -1,0 +1,428 @@
+<!doctype html>
+<!--
+  yes-af popup: one decision card with context wings either side.
+
+  The page owns the data: it long-polls the yes-af server it was served from and posts answers back
+  to it. The native shell (Yes-af.app) only places the window, tells the page when the hotkey focused
+  it, and reads {pending, width, height} from `state` messages to size or hide itself.
+
+  Open with ?mock=1 to render fixture asks with no server (the look mock).
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Yes-af</title>
+<style>
+  :root {
+    /* dark theme tokens */
+    --bg: rgba(18, 23, 32, 0.97); --bg2: #1a212c; --bg2-hover: #222a38; --line: #1c222c; --line2: #2a3240;
+    --text: #e6e9ef; --dim: #9aa4b2; --faint: #6b7584;
+    --accent: #ffb43a; --on-accent: #0b0d11;
+    --yes: #4ade80; --no: #ff5a5a; --maybe: #e8a13a;
+    --radius: 12px; --card-w: 440px; --gap: 10px; --pad: 30px;
+    font-family: -apple-system, BlinkMacSystemFont, "Inter", "SF Pro Text", system-ui, sans-serif;
+  }
+  html, body { margin: 0; background: transparent; color: var(--text); overflow: hidden; }
+  body { padding: var(--pad); -webkit-user-select: none; }
+  #stage { display: flex; align-items: flex-start; gap: var(--gap); width: max-content; }
+  .panel {
+    background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius);
+    box-shadow: 0 18px 48px rgba(0,0,0,0.45), 0 2px 6px rgba(0,0,0,0.3);
+    -webkit-backdrop-filter: blur(20px);
+  }
+  #card { width: var(--card-w); padding: 14px 16px 12px; position: relative; z-index: 10; }
+  /* count-in: big red 3, 2, 1 over the card; nothing on the card answers until it ends */
+  #countin { position: absolute; inset: 0; z-index: 20; display: none; align-items: center; justify-content: center;
+             border-radius: var(--radius); background: rgba(11, 13, 17, 0.6);
+             font: 800 96px/1 -apple-system, system-ui, sans-serif; color: var(--no); cursor: default; }
+  #countin.on { display: flex; }
+  .ghost { position: absolute; left: 0; right: 0; top: 0; z-index: 1; cursor: pointer;
+           background: #1a212c; border: 1px solid var(--line2); border-radius: var(--radius); }
+  #card.pulse { animation: pulse 1.6s ease-out 3; }
+  #card.focused { outline: 2px solid var(--accent); outline-offset: -1px; }
+  @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(255,180,58,0.6), 0 18px 48px rgba(0,0,0,0.45); }
+                     100% { box-shadow: 0 0 0 16px rgba(255,180,58,0), 0 18px 48px rgba(0,0,0,0.45); } }
+  .meta { display: flex; position: relative; align-items: center; gap: 8px; font-size: 11.5px; color: var(--dim); }
+  .chip { background: var(--bg2); border: 1px solid var(--line); border-radius: 99px; padding: 2px 8px;
+          color: var(--text); font-weight: 600; }
+  .chip.now { background: rgba(255,90,90,0.14); border-color: rgba(255,90,90,0.5); color: var(--no); }
+  .chip.rev { background: rgba(255,180,58,0.12); border-color: rgba(255,180,58,0.45); color: var(--accent); }
+  .spacer { flex: 1; }
+  #note::placeholder { color: var(--faint); opacity: 0.55; }
+  .wing header .open { cursor: pointer; color: var(--accent); font-weight: 500; font-size: 11.5px; }
+  .live { width: 9px; height: 9px; border-radius: 50%; background: #55575f; order: 99; margin-left: 4px; }
+  .live.on { background: var(--yes); box-shadow: 0 0 6px rgba(74,222,128,0.8); }
+  .nav { cursor: pointer; color: var(--dim); padding: 0 4px; }
+  .nav:hover { color: var(--text); }
+  h1 { font-size: 16.5px; line-height: 1.3; font-weight: 650; margin: 9px 0 6px; letter-spacing: -0.01em; }
+  .body { font-size: 13px; line-height: 1.45; color: var(--text); max-height: 180px; overflow: auto; }
+  .body p { margin: 0 0 6px; }
+  .body ul, .body ol { margin: 0 0 6px; padding-left: 18px; }
+  .body code { background: var(--bg2); padding: 1px 4px; border-radius: 4px; font-size: 12px; }
+  a, .wl { color: var(--accent); text-decoration: none; border-bottom: 1px dotted rgba(255,180,58,0.55); cursor: pointer; }
+  a.open, .wl.open { color: var(--on-accent); background: var(--accent); border-radius: 3px; }
+  .wings-row { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 2px; }
+  .wingbtn { font-size: 11.5px; padding: 3px 8px; border-radius: 7px; cursor: pointer;
+             background: var(--bg2); border: 1px solid var(--line); color: var(--dim); }
+  .wingbtn:hover, .wingbtn.open { color: var(--text); border-color: var(--accent); }
+  .answers { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 6px; margin-top: 12px; }
+  .answers .row2 { grid-column: span 3; display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  button.a {
+    font: inherit; font-size: 13px; font-weight: 600; border-radius: 9px; padding: 8px 6px; cursor: pointer;
+    border: 1px solid transparent; color: #fff; display: flex; justify-content: center; align-items: center; gap: 6px;
+  }
+  button.a kbd { font: 600 10px ui-monospace, monospace; opacity: 0.7; border: 1px solid rgba(255,255,255,0.35);
+                 border-radius: 4px; padding: 0 4px; }
+  button.a:active { transform: translateY(1px); }
+  .yes { background: var(--yes); color: var(--on-accent) !important; } .no { background: var(--no); color: var(--on-accent) !important; } .maybe { background: var(--maybe); color: var(--on-accent) !important; }
+  .hard { background: transparent; border-color: var(--line2) !important; color: var(--text) !important; }
+  .more { background: transparent; border-color: var(--accent) !important; color: var(--accent) !important; }
+  .yes:hover { filter: brightness(1.1); } .no:hover { filter: brightness(1.1); } .maybe:hover { filter: brightness(1.08); }
+  .hard:hover, .more:hover { background: var(--bg2-hover); }
+  .scores { display: none; grid-template-columns: repeat(11, 1fr); gap: 4px; margin-top: 12px; }
+  .scores button { font: 600 13px -apple-system, sans-serif; padding: 9px 0; border-radius: 8px; cursor: pointer;
+                   border: 1px solid var(--line); color: #fff; background: hsl(calc(var(--s) * 12), 55%, 38%); }
+  .scores button:hover { filter: brightness(1.2); }
+  #note { width: 100%; box-sizing: border-box; margin-top: 8px; background: var(--bg2); color: var(--text);
+          border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; font: inherit; font-size: 12.5px;
+          display: none; -webkit-user-select: text; resize: none; min-height: 38px; overflow-y: auto; }
+  #card:hover #note, #card.hovered #note, #card.focused #note, #card.touched #note, #note.show { display: block; }
+  .foot { display: flex; gap: 8px; margin-top: 9px; font-size: 10.5px; color: var(--faint); }
+  .foot span { cursor: pointer; } .foot span:hover { color: var(--dim); }
+  .wing { display: flex; flex-direction: column; min-width: 260px; max-width: 900px; height: 420px;
+          resize: horizontal; overflow: hidden; }
+  .wing header { display: flex; align-items: center; gap: 8px; padding: 8px 10px 7px 12px;
+                 border-bottom: 1px solid var(--line); font-size: 12px; font-weight: 600; }
+  .wing header .x { margin-left: auto; cursor: pointer; color: var(--dim); font-size: 15px; line-height: 1; }
+  .wing header .x:hover { color: var(--text); }
+  .wing iframe { flex: 1; border: 0; width: 100%; background: transparent; border-radius: 0 0 var(--radius) var(--radius); }
+  #err { color: #FF8A8E; font-size: 11.5px; margin-top: 6px; display: none; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="left" style="display:flex; gap: var(--gap)"></div>
+  <div id="cardwrap" style="position: relative">
+  <div id="ghosts"></div>
+  <div id="card" class="panel" style="display:none">
+    <div id="countin"></div>
+    <div class="meta">
+      <span class="chip" id="who"></span>
+      <span class="chip now" id="now" style="display:none">now</span>
+      <span class="chip rev" id="rev" style="display:none"></span>
+      <span id="age"></span>
+      <span class="spacer"></span>
+      <span class="live" id="live"></span>
+      <span class="nav" id="prev" title="previous ask">&#8249;</span>
+      <span id="pos"></span>
+      <span class="nav" id="next" title="next ask">&#8250;</span>
+    </div>
+    <h1 id="title"></h1>
+    <div class="body" id="body"></div>
+    <div class="wings-row" id="wingbtns"></div>
+    <div class="answers">
+      <button class="a yes" data-c="yes">Yes <kbd>Y</kbd></button>
+      <button class="a no" data-c="no">No <kbd>N</kbd></button>
+      <button class="a maybe" data-c="maybe">Maybe <kbd>M</kbd></button>
+      <div class="row2">
+        <button class="a hard" data-c="not_easy">Not easy yes/no <kbd>E</kbd></button>
+        <button class="a more" data-c="more_context">More context <kbd>C</kbd></button>
+      </div>
+    </div>
+    <div class="scores" id="scores"></div>
+    <textarea id="note" rows="2" placeholder="note (optional). Sent with the button you pick, or alone with ⌘↩ (a note starting with yes/no counts as that answer)"></textarea>
+    <div id="err"></div>
+    <div class="foot">
+      <span id="addnote" title="the note opens on hover; Tab after the hotkey">note: hover</span><span id="snooze">snooze 10m</span><span class="spacer"></span><span id="src"></span>
+    </div>
+  </div>
+  </div>
+  <div id="right" style="display:flex; gap: var(--gap)"></div>
+</div>
+<script>
+"use strict";
+const MOCK = new URLSearchParams(location.search).has("mock");
+const native = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.ac;
+const $ = (id) => document.getElementById(id);
+// A new card counts itself in (3, 2, 1 at 2/3 s each) before any click or key can answer it, so a
+// keystroke or Return already on its way when the card appears can never answer it.
+const COUNT_STEP_MS = 667;
+let armed = false, countTimer = null;
+function countIn() {
+  armed = false; clearInterval(countTimer);
+  let n = 3; $("countin").textContent = n; $("countin").classList.add("on");
+  countTimer = setInterval(() => {
+    n -= 1;
+    if (n > 0) { $("countin").textContent = n; return; }
+    clearInterval(countTimer); $("countin").classList.remove("on"); armed = true;
+  }, COUNT_STEP_MS);
+}
+let asks = [], idx = 0, rev = -1, openWings = {}, lastTopId = null;
+
+// ---------------------------------------------------------------------------------------------- markdown
+// Small, escape-first renderer: the input is escaped before any markup is added, so agent text can never
+// inject tags into the card. Wing HTML is a different path: it renders in a sandboxed iframe.
+function esc(s) { return String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+function inline(s) {
+  // code spans are kept literal: a link written inside `code` is an example, not a link
+  return String(s).split("`").map((part, i) => i % 2 ? `<code>${esc(part)}</code>` : esc(part)
+    .replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>")
+    .replace(/(^|[^*])\*([^*]+)\*/g, "$1<i>$2</i>")
+    .replace(/\[([^\]]+)\]\(wing:([A-Za-z0-9_-]+)\)/g, '<span class="wl" data-wing="$2">$1</span>')
+    .replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" data-ext="1">$1</a>')).join("");
+}
+function md(src) {
+  const lines = String(src || "").split("\n"); let out = [], list = null, table = null, code = null;
+  const close = () => { if (list) { out.push(`</${list}>`); list = null; } if (table) { out.push("</table>"); table = null; } };
+  for (const raw of lines) {
+    if (code !== null) { if (raw.startsWith("```")) { out.push(`<pre><code>${esc(code)}</code></pre>`); code = null; } else code += raw + "\n"; continue; }
+    if (raw.startsWith("```")) { close(); code = ""; continue; }
+    const l = raw.trimEnd(); let m;
+    if (!l.trim()) { close(); continue; }
+    if ((m = l.match(/^(#{1,4})\s+(.*)/))) { close(); out.push(`<h${m[1].length+1}>${inline(m[2])}</h${m[1].length+1}>`); continue; }
+    if ((m = l.match(/^\s*[-*]\s+(.*)/))) { if (list !== "ul") { close(); out.push("<ul>"); list = "ul"; } out.push(`<li>${inline(m[1])}</li>`); continue; }
+    if ((m = l.match(/^\s*\d+[.)]\s+(.*)/))) { if (list !== "ol") { close(); out.push("<ol>"); list = "ol"; } out.push(`<li>${inline(m[1])}</li>`); continue; }
+    if (l.startsWith("|")) {
+      const cells = l.replace(/^\||\|$/g, "").split("|").map(c => c.trim());
+      if (cells.every(c => /^:?-{2,}:?$/.test(c))) continue;
+      if (!table) { close(); out.push("<table>"); table = "t"; out.push("<tr>" + cells.map(c => `<th>${inline(c)}</th>`).join("") + "</tr>"); }
+      else out.push("<tr>" + cells.map(c => `<td>${inline(c)}</td>`).join("") + "</tr>");
+      continue;
+    }
+    if ((m = l.match(/^>\s?(.*)/))) { close(); out.push(`<blockquote>${inline(m[1])}</blockquote>`); continue; }
+    close(); out.push(`<p>${inline(l)}</p>`);
+  }
+  if (code !== null) out.push(`<pre><code>${esc(code)}</code></pre>`);
+  close(); return out.join("\n");
+}
+const WING_CSS = `<style>
+  body{margin:0;padding:12px 14px;font:13px/1.5 -apple-system,system-ui,sans-serif;color:#e6e9ef;background:transparent}
+  h2,h3,h4,h5{margin:10px 0 6px;font-weight:650} h2{font-size:16px} h3{font-size:14px}
+  p{margin:0 0 8px} ul,ol{margin:0 0 8px;padding-left:20px} code{background:#1a212c;padding:1px 4px;border-radius:4px;font-size:12px}
+  pre{background:#15161a;padding:8px 10px;border-radius:8px;overflow:auto} pre code{background:none;padding:0}
+  table{border-collapse:collapse;margin:6px 0 10px;font-size:12px} th,td{border:1px solid #2a3240;padding:4px 8px;text-align:left}
+  th{background:#1a212c} blockquote{margin:0 0 8px;padding:2px 10px;border-left:3px solid #ffb43a;color:#B9BCC4}
+  a,.wl{color:#ffb43a;text-decoration:none;border-bottom:1px dotted #ffb43a;cursor:pointer} img,svg{max-width:100%}
+</style>`;
+
+// -------------------------------------------------------------------------------------------- data access
+function api(path, opts) {
+  return fetch(path, Object.assign({headers: {"Content-Type": "application/json", "X-Yes-AF": "1"}}, opts))
+    .then(r => r.json().then(j => { if (!r.ok) throw new Error(j.error || r.status); return j; }));
+}
+async function loop() {
+  if (MOCK) { setAsks(MOCK_ASKS); return; }
+  for (;;) {
+    try {
+      const res = await api(`/api/changes?rev=${rev}&timeout=25`);
+      if (res.rev !== rev) { rev = res.rev; setAsks(res.pending); }
+      $("err").style.display = "none";
+    } catch (e) {
+      showErr(`server unreachable: ${e.message}`); await new Promise(r => setTimeout(r, 2000));
+    }
+  }
+}
+function showErr(t) { const e = $("err"); e.textContent = t; e.style.display = "block"; postState(); }
+
+// ------------------------------------------------------------------------------------------------ render
+function setAsks(list) {
+  const cur = asks[idx] && asks[idx].id;
+  asks = list.slice();
+  const keep = asks.findIndex(a => a.id === cur);
+  idx = keep >= 0 ? keep : 0;
+  // a re-ask (more context) replaces the one it supersedes in place, so land on it
+  const sup = asks.findIndex(a => a.supersedes && a.supersedes === cur);
+  if (sup >= 0) idx = sup;
+  render();
+}
+function render() {
+  const a = asks[idx];
+  // forget the top card, so one that comes back (after a snooze) counts in again
+  if (!a) { $("card").style.display = "none"; closeAllWings(); lastTopId = null; postState(); return; }
+  $("card").style.display = "block";
+  if (a.id !== lastTopId) { openWings = {}; $("left").innerHTML = ""; $("right").innerHTML = "";
+    $("card").classList.remove("pulse"); void $("card").offsetWidth; $("card").classList.add("pulse");
+    countIn();
+    // a draft note is saved as it is typed, so a popup restart never loses it
+    const draft = localStorage.getItem(`ac-note-${a.id}`) || "";
+    $("note").value = draft; $("note").classList.toggle("show", !!draft); setTimeout(growNote, 0); $("card").classList.remove("touched");
+    lastTopId = a.id; }
+  $("who").textContent = a.requester;
+  $("live").classList.toggle("on", !!a.listening);
+  $("live").title = a.listening ? "an agent is waiting for this answer" :
+    "no agent is listening right now: your answer is kept, but the asker must call wait again to get it";
+  $("now").style.display = a.urgency === "now" ? "" : "none";
+  $("rev").style.display = a.round > 1 ? "" : "none"; $("rev").textContent = `round ${a.round}`;
+  $("age").textContent = ago(a.created_at);
+  $("pos").textContent = asks.length > 1 ? `${idx + 1} of ${asks.length}` : "";
+  renderStack();
+  for (const id of ["prev", "next"]) $(id).style.visibility = asks.length > 1 ? "visible" : "hidden";
+  $("title").textContent = a.title;
+  const score = a.kind === "score";
+  document.querySelector(".answers").style.display = score ? "none" : "grid";
+  $("scores").style.display = score ? "grid" : "none";
+  if (score) $("scores").innerHTML = Array.from({length: 11}, (_, i) => `<button data-s="${i}" style="--s:${i}">${i}</button>`).join("");
+  $("body").innerHTML = md(a.body || "");
+  $("wingbtns").innerHTML = (a.wings || []).map(w =>
+    `<span class="wingbtn" data-wing="${esc(w.id)}">${w.side === "left" ? "&#8592; " : ""}${esc(w.title)}${w.side !== "left" ? " &#8594;" : ""}</span>`).join("");
+  $("src").textContent = [a.host, a.harness].filter(Boolean).join(" · ");
+  $("src").title = a.cwd || "";
+  markOpen(); postState();
+}
+// Waiting cards sit behind the top one at the same size, each 7 px lower, so only their bottom edges show.
+const STACK_STEP = 7, STACK_MAX = 4;
+function renderStack() {
+  const n = Math.min(asks.length - 1, STACK_MAX), h = $("card").offsetHeight;
+  $("ghosts").innerHTML = Array.from({length: n}, (_, i) =>
+    `<div class="ghost" style="height:${h}px; top:${(i + 1) * STACK_STEP}px; z-index:${9 - i}" title="${n} more waiting: click for the next"></div>`).join("");
+  $("cardwrap").style.paddingBottom = `${n * STACK_STEP}px`;
+}
+document.addEventListener("click", (e) => { if (e.target.classList && e.target.classList.contains("ghost")) $("next").onclick(); });
+new ResizeObserver(() => { renderStack(); postState(); }).observe($("card"));
+function ago(t) { const s = Math.max(0, Date.now() / 1000 - t); return s < 60 ? "just now" : s < 3600 ? `${Math.round(s/60)}m ago` : `${Math.round(s/3600)}h ago`; }
+
+function toggleWing(wid) {
+  const a = asks[idx]; const w = (a.wings || []).find(x => x.id === wid);
+  if (!w) { showErr(`no wing "${wid}" on this ask`); return; }
+  if (openWings[wid]) { openWings[wid].remove(); delete openWings[wid]; markOpen(); postState(); return; }
+  const el = document.createElement("div"); el.className = "panel wing";
+  el.style.width = `${w.width || 380}px`; if (w.height) el.style.height = `${w.height}px`;
+  el.innerHTML = `<header><span>${esc(w.title)}</span>` +
+    (w.open ? `<span class="open" title="${esc(w.open)}">open &#8599;</span>` : "") +
+    `<span class="x" title="close">&#215;</span></header>`;
+  if (w.open) el.querySelector(".open").onclick = () => {
+    if (native) native.postMessage({type: "open", url: w.open});
+    else if (/^https?:/.test(w.open)) window.open(w.open, "_blank", "noopener");
+    else showErr(`path on the asking machine: ${w.open}`); };
+  const fr = document.createElement("iframe");
+  // no allow-same-origin: wing content can never read the hub's API or the card
+  fr.setAttribute("sandbox", "allow-scripts allow-popups");
+  if (w.format === "url") fr.src = w.url; else fr.srcdoc = WING_CSS + WING_BRIDGE + (w.format === "html" ? w.body : md(w.body));
+  el.appendChild(fr);
+  el.querySelector(".x").onclick = () => toggleWing(wid);
+  const side = w.side === "left" ? $("left") : $("right");
+  if (w.side === "left") side.prepend(el); else side.appendChild(el);
+  openWings[wid] = el; markOpen(); postState();
+  new ResizeObserver(() => postState()).observe(el);
+}
+// Wings run in an opaque-origin sandbox, so a wing:<id> link inside one reaches the card by postMessage.
+const WING_BRIDGE = `<script>document.addEventListener("click",e=>{const t=e.target.closest("[data-wing]");
+  if(t){e.preventDefault();parent.postMessage({acWing:t.dataset.wing},"*");}});<\/script>`;
+window.addEventListener("message", (e) => { if (e.data && typeof e.data.acWing === "string") toggleWing(e.data.acWing); });
+function markOpen() {
+  document.querySelectorAll("[data-wing]").forEach(n => n.classList.toggle("open", !!openWings[n.dataset.wing]));
+}
+function closeAllWings() { for (const k of Object.keys(openWings)) { openWings[k].remove(); delete openWings[k]; } }
+
+$("note").addEventListener("input", () => { const a = asks[idx]; if (a) localStorage.setItem(`ac-note-${a.id}`, $("note").value); });
+async function answer(choice, score) {
+  const a = asks[idx]; if (!a) return;
+  if (!armed) return;   // still counting in: a stray key or click never answers
+  const note = $("note").value.trim();
+  if (MOCK) { asks.splice(idx, 1); idx = Math.min(idx, asks.length - 1); flash(choice); render(); return; }
+  try {
+    await api(`/api/asks/${a.id}/answer`, {method: "POST", body: JSON.stringify(score === undefined ? {choice, note, via: native ? "popup" : "browser"}
+                                                  : {choice: "score", score, note, via: native ? "popup" : "browser"})});
+    localStorage.removeItem(`ac-note-${a.id}`);
+    // by id: the long-poll may have replaced the list while the answer was in flight
+    asks = asks.filter(x => x.id !== a.id); idx = Math.max(0, Math.min(idx, asks.length - 1)); render();
+    if (native) native.postMessage({type: "answered", choice});
+  } catch (e) { showErr(`answer not recorded: ${e.message}`); }
+}
+async function snooze() {
+  const a = asks[idx]; if (!a || MOCK) return;
+  try { await api(`/api/asks/${a.id}/snooze`, {method: "POST", body: JSON.stringify({minutes: 10})}); }
+  catch (e) { showErr(`snooze failed: ${e.message}`); }
+}
+function flash(choice) { $("err").style.display = "block"; $("err").style.color = "#9A9DA6"; $("err").textContent = `mock: answered ${choice}`; }
+
+function postState() {
+  const st = $("stage").getBoundingClientRect();
+  const state = {type: "state", pending: asks.length, width: Math.ceil(st.width) + 60, height: Math.ceil(st.height) + 60,
+                 cardLeft: Math.round($("card").getBoundingClientRect().left), top: asks[idx] ? asks[idx].id : null,
+                 urgency: asks[idx] ? asks[idx].urgency : null, quiet: !!(asks[idx] && asks[idx].quiet),
+                 // rects (page px, top-left origin) the shell must never treat as a drag handle
+                 nodrag: [...document.querySelectorAll("#card .meta .chip, #prev, #next, #live")]
+                   .filter(n => n.offsetParent).map(n => { const b = n.getBoundingClientRect();
+                     return [Math.floor(b.left) - 2, Math.floor(b.top) - 2, Math.ceil(b.width) + 4, Math.ceil(b.height) + 4]; })};
+  if (native) native.postMessage(state);
+}
+
+// ---------------------------------------------------------------------------------------------- events
+document.addEventListener("click", (e) => {
+  const t = e.target.closest("[data-c],[data-s],[data-wing],a[data-ext]");
+  if (!t) return;
+  if (t.dataset.s !== undefined) answer("score", +t.dataset.s);
+  else if (t.dataset.c) answer(t.dataset.c);
+  else if (t.dataset.wing) toggleWing(t.dataset.wing);
+  else if (t.dataset.ext) { e.preventDefault(); if (native) native.postMessage({type: "open", url: t.href}); else window.open(t.href, "_blank", "noopener"); }
+});
+$("prev").onclick = () => { idx = (idx - 1 + asks.length) % asks.length; render(); };
+$("next").onclick = () => { idx = (idx + 1) % asks.length; render(); };
+$("addnote").onclick = () => { $("note").classList.add("show"); $("note").focus(); postState(); };
+// clicking into the note asks the shell for the keyboard (the panel cannot become key from a button click)
+$("note").addEventListener("focus", () => { if (native) native.postMessage({type: "wantKey"}); });
+// open the note on release, never mid-press: resizing the window during a press breaks the click
+$("card").addEventListener("mouseup", () => { $("card").classList.add("touched"); setTimeout(postState, 0); });
+$("card").addEventListener("mouseenter", () => setTimeout(postState, 0));
+$("card").addEventListener("mouseleave", () => setTimeout(postState, 0));
+$("snooze").onclick = snooze;
+const KEYS = {y: "yes", n: "no", m: "maybe", e: "not_easy", c: "more_context"};
+document.addEventListener("keydown", (e) => {
+  if (e.target === $("note")) {
+    if (e.key === "Escape") { $("note").blur(); }
+    // Cmd+Enter sends the note on its own; a note that starts with yes / no / maybe IS that answer (decided by the hub)
+    if (e.key === "Enter" && e.metaKey) { e.preventDefault(); if ($("note").value.trim()) answer("note"); }
+    return;
+  }
+  const k = e.key.toLowerCase();
+  if (asks[idx] && asks[idx].kind === "score") {   // digits score; wings open by click on a score card
+    if (/^[0-9]$/.test(k)) { e.preventDefault(); answer("score", +k); return; }
+    if (k === "t") { e.preventDefault(); answer("score", 10); return; }
+  }
+  if (KEYS[k] && !e.metaKey && !e.ctrlKey) { e.preventDefault(); answer(KEYS[k]); }
+  else if (k === "arrowleft") $("prev").onclick(); else if (k === "arrowright") $("next").onclick();
+  else if (k === "tab") { e.preventDefault(); $("addnote").onclick(); }
+  else if (/^[1-9]$/.test(k)) { const w = (asks[idx] && asks[idx].wings || [])[+k - 1]; if (w) toggleWing(w.id); }
+  else if (k === "escape") { if (native) native.postMessage({type: "unfocus"}); }
+});
+// The note grows with its text until the whole panel would reach 50 px above the Dock (the shell sends
+// that limit, as the page cannot see the screen). Past it, the note scrolls.
+let maxPanelH = 10000;
+function growNote() {
+  const n = $("note"); n.style.height = "auto";
+  const others = $("stage").getBoundingClientRect().height + 60 - n.offsetHeight;
+  n.style.height = `${Math.max(38, Math.min(n.scrollHeight + 2, maxPanelH - others))}px`;
+  postState();
+}
+$("note").addEventListener("input", growNote);
+// called by the native shell: size limit, hover, hotkey focus and wake-up
+window.AC = {
+  limits(l) { maxPanelH = l.maxPanelHeight || maxPanelH; growNote(); },
+  hover(on) { $("card").classList.toggle("hovered", on); postState(); },
+  focus(on) { $("card").classList.toggle("focused", on); },
+  // the native shell calls this after un-hiding the panel: fetch now rather than wait on a stale long-poll
+  kick() { if (!MOCK) api(`/api/changes?rev=-2&timeout=0`).then(res => { rev = res.rev; setAsks(res.pending); }).catch(e => showErr(e.message)); } };
+
+// ----------------------------------------------------------------------------------------------- mock
+const MOCK_ASKS = [
+  {id: "m1", requester: "📅 planner", urgency: "now", round: 1, created_at: Date.now()/1000 - 40,
+   host: "example-mac", harness: "claude-code", cwd: "/tmp/demo",
+   title: "Book the large meeting room for Thursday at 15:00?",
+   body: "Example Person asked for an afternoon slot.\n\n- Attendees: 6, the small room holds 4: [room sizes](wing:rooms)\n- Clashes: none. [Thursday](wing:day)",
+   wings: [
+     {id: "day", title: "Thursday", side: "right", format: "html", width: 300, body:
+      `<div style="font:12px -apple-system;color:#ddd">${["09:00 Standup","10:00 free","11:00 Writing","12:00 Lunch","13:00 free","14:00 free","15:00 Room (proposed)","16:00 Review"].map(r=>`<div style="padding:6px 8px;margin:3px 0;border-radius:6px;background:${r.includes("proposed")?"transparent;border:1.5px dashed #4C8DF6":r.includes("free")?"#1c1d22":"#2b3a55"}">${r}</div>`).join("")}</div>`},
+     {id: "rooms", title: "Room sizes", side: "left", format: "md", width: 300, body:
+      "### Rooms\n| room | seats |\n|---|---|\n| Small | 4 |\n| Large | 10 |"}
+   ]},
+  {id: "m2", requester: "🛠 build bot", urgency: "normal", round: 2, supersedes: "x", created_at: Date.now()/1000 - 600,
+   host: "example-mac", harness: "codex", title: "Publish the bigger buttons to the preview site?",
+   body: "Asked again with more context: only the button size changes. [Diff](wing:diff)",
+   wings: [{id: "diff", title: "Diff", side: "right", format: "md", body: "```\n- .button { height: 32px }\n+ .button { height: 44px }\n```"}]},
+];
+
+loop();
+</script>
+</body>
+</html>
