@@ -4,6 +4,8 @@ yes-af puts a coding agent's yes/no/maybe question on your screen as a small dec
 
 Started Wed 25 Nov 2026 as a private tool. This public copy was cleaned up and published, with a fresh history, on Wed 23 Dec 2026.
 
+![An agent asks two made-up questions with yes-af in a terminal; each appears as a card on the browser page, the second with a before and after side panel, and pressing Yes returns the answer and a typed note to the command.](docs/demo.gif)
+
 It has two parts:
 
 - **The hub**, `yes_af.py`: one Python file that is the local server, the command line tool and an MCP server.

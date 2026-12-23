@@ -143,6 +143,8 @@
 "use strict";
 const MOCK = new URLSearchParams(location.search).has("mock");
 const native = window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.ac;
+// The native window is sized to fit; a browser tab may be too small for a side panel, so let it scroll.
+if (!native) { document.documentElement.style.overflow = "auto"; document.body.style.overflow = "visible"; }
 const $ = (id) => document.getElementById(id);
 // A new card counts itself in (3, 2, 1 at 2/3 s each) before any click or key can answer it, so a
 // keystroke or Return already on its way when the card appears can never answer it.
